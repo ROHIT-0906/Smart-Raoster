@@ -1,0 +1,207 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // Port 6543 with ?pgbouncer=true&connection_limit=5
+  directUrl = env("DIRECT_URL")   // Port 5432 for prisma migrate
+}
+
+enum EmployeeRole {
+  AGENT
+  POD_LEAD
+  FLOATER
+}
+
+enum CalendarRule {
+  DAYS_365                // Operates every day incl. Sundays & public holidays
+  NO_PUBLIC_HOLIDAYS      // Operates Sundays, closed on public holidays
+  NO_SUNDAYS_OR_HOLIDAYS  // Closed on Sundays and public holidays
+}
+
+enum ShiftSlot {
+  GENERAL
+  MORNING
+  EVENING
+  NIGHT
+}
+
+enum LeaveType {
+  PLANNED_LEAVE
+  COMP_OFF
+  SICK_LEAVE
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum DayStatus {
+  WORKING
+  WEEKLY_OFF
+  PUBLIC_HOLIDAY
+  PLANNED_LEAVE
+  COMP_OFF
+}
+
+enum OverrideType {
+  BACKUP_ASSIGNED
+  REMOVED
+}
+
+enum RosterStatus {
+  DRAFT
+  PUBLISHED
+}
+
+model Pod {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  leadId    String?    @unique
+  lead      Employee?  @relation("PodLead", fields: [leadId], references: [id])
+  members   Employee[] @relation("PodMembers")
+  createdAt DateTime   @default(now())
+}
+
+model Employee {
+  id                 String               @id @default(cuid())
+  name               String
+  email              String               @unique
+  role               EmployeeRole         @default(AGENT)
+  podId              String
+  pod                Pod                  @relation("PodMembers", fields: [podId], references: [id])
+  ledPod             Pod?                 @relation("PodLead")
+  defaultWeeklyOff   Int                  @default(0) // 0=Sun .. 6=Sat
+  preferredWeeklyOff Int?                 // Soft constraint preference
+  maxDailyBrands     Int                  @default(1) // 1 for dedicated, 2-3 for multi-brand/floaters
+  isActive           Boolean              @default(true)
+
+  skills             EmployeeSkill[]
+  assignments        Assignment[]
+  leaves             EmployeeLeave[]
+  rosterDays         RosterDayStatus[]
+  coverageOverrides  RosterCoverageOverride[]
+}
+
+model Process {
+  id             String          @id @default(cuid())
+  code           String          @unique // e.g., CS, ACC, NDR, RETENTION
+  name           String
+  brandProcesses BrandProcess[]
+  skilledStaff   EmployeeSkill[]
+}
+
+model EmployeeSkill {
+  employeeId String
+  processId  String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  process    Process  @relation(fields: [processId], references: [id], onDelete: Cascade)
+
+  @@id([employeeId, processId])
+}
+
+model Brand {
+  id             String         @id @default(cuid())
+  name           String         @unique
+  isActive       Boolean        @default(true)
+  brandProcesses BrandProcess[]
+}
+
+// Atomic demand unit: rules live HERE, never on Brand
+model BrandProcess {
+  id                 String       @id @default(cuid())
+  brandId            String
+  processId          String
+  calendarRule       CalendarRule @default(NO_SUNDAYS_OR_HOLIDAYS)
+  shiftSlot          ShiftSlot    @default(GENERAL)
+  minStaffDefault    Int          @default(1)
+  // Optional weekday overrides: e.g. {"0": 2, "6": 2} for weekend minimum staffing
+  dayOfWeekMinStaff  Json?
+
+  brand              Brand        @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  process            Process      @relation(fields: [processId], references: [id], onDelete: Cascade)
+  assignments        Assignment[]
+  coverageOverrides  RosterCoverageOverride[]
+
+  @@unique([brandId, processId])
+}
+
+model Assignment {
+  id             String       @id @default(cuid())
+  employeeId     String
+  brandProcessId String
+  isPrimary      Boolean      @default(true)
+
+  employee       Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  brandProcess   BrandProcess @relation(fields: [brandProcessId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, brandProcessId])
+}
+
+model PublicHoliday {
+  id   String   @id @default(cuid())
+  date DateTime @unique @db.Date
+  name String
+}
+
+model EmployeeLeave {
+  id         String      @id @default(cuid())
+  employeeId String
+  startDate  DateTime    @db.Date
+  endDate    DateTime    @db.Date
+  type       LeaveType
+  status     LeaveStatus @default(APPROVED)
+  reason     String?
+
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, startDate, endDate])
+}
+
+model RosterMonth {
+  id          String                   @id @default(cuid())
+  year        Int
+  month       Int                      // 1..12
+  status      RosterStatus             @default(DRAFT)
+  generatedAt DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+
+  dayStatuses RosterDayStatus[]
+  overrides   RosterCoverageOverride[]
+
+  @@unique([year, month])
+}
+
+model RosterDayStatus {
+  id               String      @id @default(cuid())
+  rosterMonthId    String
+  employeeId       String
+  date             DateTime    @db.Date
+  status           DayStatus
+  isManualOverride Boolean     @default(false)
+  note             String?
+
+  rosterMonth      RosterMonth @relation(fields: [rosterMonthId], references: [id], onDelete: Cascade)
+  employee         Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([rosterMonthId, employeeId, date])
+  @@index([rosterMonthId, date])
+}
+
+model RosterCoverageOverride {
+  id             String       @id @default(cuid())
+  rosterMonthId  String
+  date           DateTime     @db.Date
+  brandProcessId String
+  employeeId     String
+  type           OverrideType
+
+  rosterMonth    RosterMonth  @relation(fields: [rosterMonthId], references: [id], onDelete: Cascade)
+  brandProcess   BrandProcess @relation(fields: [brandProcessId], references: [id], onDelete: Cascade)
+  employee       Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([rosterMonthId, date, brandProcessId, employeeId])
+}

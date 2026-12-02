@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/api/rosterapi.ts","./src/components/changesimulator.tsx","./src/components/conflictpanel.tsx","./src/components/rostergrid.tsx","./src/pages/configpage.tsx","./src/pages/dashboardpage.tsx","../shared/types.ts"],"version":"5.7.3"}
