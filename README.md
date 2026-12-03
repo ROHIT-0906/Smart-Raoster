@@ -41,7 +41,7 @@ Monorepo layout sharing strict domain contracts (`shared/types.ts`) across backe
 
 ### 1. Clone & Configure Environment
 ```bash
-git clone <YOUR_GITHUB_REPO_URL>
+git clone git@github.com:ROHIT-0906/Smart-Raoster.git
 cd "Smart roaster"
 ```
 
