@@ -25,7 +25,7 @@ Monorepo layout sharing strict domain contracts (`shared/types.ts`) across backe
 ```
 
 ### Core Capabilities Implemented
-- **Seeded Realistic Topology:** 4 pods, 32 employees (`AGENT`, `POD_LEAD`, `FLOATER`), 16 brands (~80% single-resource / ~20% multi-resource), and 43 brand-processes with distinct operating calendars (`DAYS_365`, `NO_PUBLIC_HOLIDAYS`, `NO_SUNDAYS_OR_HOLIDAYS`) and day-of-week staffing minimums (e.g., `GlowRoot Naturals · CS` requiring 2 agents on Saturdays).
+- **Seeded Realistic Topology:** 4 pods, 32 employees (`AGENT`, `POD_LEAD`, `FLOATER`), 16 brands (13 single-resource / 3 multi-resource; ~80% / ~20% split), and 40 brand-processes with distinct operating calendars (`DAYS_365`, `NO_PUBLIC_HOLIDAYS`, `NO_SUNDAYS_OR_HOLIDAYS`) and day-of-week staffing minimums (e.g., `GlowRoot Naturals · CS` requiring 2 agents on Saturdays).
 - **Deterministic Generation & Live Validation:** Generates monthly rosters with optional floater auto-patching and evaluates `HARD` vs. `SOFT` violations on every read and mutation.
 - **5 Stakeholder Views:** Brand Coverage, Company-Wide, Pod-Wise, Process-Wise, and Employee-Wise grids with inline day-status editing.
 - **Post-Generation Change Simulator:** Applies mid-month leave surgically without regenerating untouched rows, surfaces cross-brand blast radius (e.g., an agent spanning multiple brands), ranks `WORKING` backup candidates, and supports 1-click assignment and removal.
@@ -49,7 +49,7 @@ Create `server/.env` (see `server/.env.example`):
 ```env
 PORT=4000
 DATABASE_URL="postgresql://..."   # Pooled connection (e.g., Supabase port 6543 with ?pgbouncer=true)
-DIRECT_URL="postgresql://..."     # Direct connection (e.g., Supabase port 5432 for Prisma migrations)
+DIRECT_URL="postgresql://..."     # Direct connection (e.g., Supabase port 5432 for Prisma schema pushes)
 CLIENT_ORIGIN="http://localhost:5173"
 ```
 
@@ -58,12 +58,13 @@ Create `client/.env` (see `client/.env.example`):
 VITE_API_URL=http://localhost:4000
 ```
 
-### 2. Install, Migrate, Seed & Run Backend
+### 2. Install, Push Schema, Seed, Test & Run Backend
 ```bash
 cd server
 npm install
-npx prisma migrate deploy
-npm run seed
+npm run db:push
+npm run db:seed
+npm test
 npm run dev
 ```
 
@@ -119,26 +120,4 @@ Because availability lives on `RosterDayStatus` and demand lives on `BrandProces
 ### 5. How does your system handle conflicting requirements or insufficient staffing?
 The system enforces an explicit **Hard vs. Soft constraint hierarchy** and refuses to silently hide infeasible math:
 
-- **HARD Violations (Publish Blockers):** `CRITICAL_COVERAGE_GAP` (`0` active staff on an operating process), `UNDERSTAFFED_PROCESS` (active staff below required minimum), leave/working clashes, and incompatible shift assignments. The engine does not fabricate a zero-conflict schedule by forcing agents to work 31 days or violating leaves. For instance, on the seeded December 2026 dataset, even with `Auto-Assign Floaters` enabled and 73 overrides applied, 17 `HARD` conflicts remain because genuine headcount, skill, and shift capacity across the team is exhausted. Exposing those 17 gaps accurately tells operations leadership *where* they need cross-training, shift realignment, or hiring—rather than hiding operational risk behind a green dashboard.
-- **SOFT Warnings (Visible Tradeoffs):** Exceeding `maxDailyBrands` or overriding an employee's `preferredWeeklyOff`. These are surfaced in the `SOFT` tab so managers can make conscious workload tradeoffs without halting operations.
-
-### 6. Which parts of the process did you automate, and which did you leave under human control? Why?
-- **Automated:** Deterministic monthly baseline generation, multi-calendar/holiday rule resolution, multi-agent off-day staggering, optional floater gap-patching, full-month `HARD`/`SOFT` constraint validation, mid-month blast-radius diffing, and backup candidate scoring.
-- **Human-Controlled:** Approving/applying mid-month leaves, choosing whether to accept a `SOFT` capacity overload when patching an urgent gap, manual day-status edits, adding/reverting specific backup overrides, modifying brand rules in `/config`, and final `Publish` approval.
-- **Why:** Deterministic math and exhaustive conflict scanning are error-prone for humans across 32 employees × 43 demand units × 31 days (~42,000 implicit checks per month), so computers should own them completely. Conversely, exception handling involves off-system context—client SLA sensitivity, agent fatigue, or verbal shift swaps—that no database captures. Automation surfaces exact truth and ranked options; humans make the final accountability call.
-
-### 7. If the company doubled its team and brand count, what would you change about your solution?
-Scaling to 65+ employees, 32+ brands, and ~90 brand-processes (~180,000 cell/rule checks) exposes four specific bottlenecks I would address:
-
-1. **Incremental Validation & Caching:** Currently `getRoster` hydrates the full month and re-runs `validateRoster()` across all 31 days on every read/write. At 2× scale, I would cache hydrated month snapshots in Redis (invalidated per `rosterMonthId` on write) and scope single-day edits to re-validate only affected dates instead of scanning the whole month.
-2. **Global Constraint Optimization:** The current greedy floater pass allocates backups sequentially by date/gap, which can strand a specialized floater on an easy gap while leaving a harder skill gap unfilled. At 2× scale, I would replace greedy patching with a bounded constraint solver (CP-SAT / min-cost max-flow) to optimize floater allocation globally across pods and weeks.
-3. **Database Indexing & Concurrency:** Add composite indexes on `(rosterMonthId, date, employeeId)` and introduce optimistic locking (`version` column on `RosterMonth`) so two ops managers editing the same month simultaneously cannot overwrite each other's changes.
-4. **Frontend Virtualization:** Render the 31-day matrix using windowed virtualization (`@tanstack/react-virtual`) and default to pod-scoped queries so the DOM stays responsive regardless of headcount.
-
-### 8. If you had one additional week to work on this, what would you improve first?
-Ordered by operational leverage:
-
-1. **Day-of-Week Staffing UI in `/config`:** The database schema, seed data, and engine already enforce `dayOfWeekMinStaff` (e.g., Saturday = 2 on `GlowRoot Naturals · CS`), but `/config` currently edits `minStaffDefault` only. Exposing per-weekday staffing rules in the UI closes the last config gap.
-2. **Cross-Month Fairness & Burnout Tracking:** Track rolling consecutive working days (flagging >6 consecutive shifts across month boundaries) and weekend-off rotation fairness so the same agents are not repeatedly assigned Sunday shifts.
-3. **Immutable Audit Log & Optimistic Locking:** Record who modified each `RosterDayStatus` or `RosterCoverageOverride`, when, and why—essential once multiple pod leads share edit access.
-4. **API & Infrastructure Hardening:** Refactor `DELETE /api/rosters/:year/:month/overrides` from a JSON request body to `DELETE /api/rosters/:year/:month/overrides/:overrideId` (eliminating reverse-proxy body-stripping risk), move the backend off a cold-starting free tier, and add automated Playwright E2E tests covering all 5 views and the leave-impact workflow.
+- **HARD Violations (Publish Blockers):** `CRITICAL_COVERAGE_GAP` (`0` active staff on an operating process), `UNDERSTAFFED_PROCESS` (active staff below required minimum
